@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>WartungsWiesel.App</RootNamespace>
+    <AssemblyName>WartungsWiesel</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>Daniel Rösch</Authors>
+    <Product>WartungsWiesel</Product>
+    <Description>Portable Support-Diagnose-Anwendung für Windows 10/11.</Description>
+    <ApplicationIcon>..\..\assets\WartungsWiesel.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WartungsWiesel.Core\WartungsWiesel.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\assets\WartungsWiesel.ico" Link="Assets\WartungsWiesel.ico" />
+  </ItemGroup>
+
+</Project>
