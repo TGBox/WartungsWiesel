@@ -42,6 +42,7 @@ public static class HtmlReportBuilder
         sb.AppendLine("    table { width:100%; border-collapse:collapse; font-size:13px; }");
         sb.AppendLine("    th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--border); vertical-align:top; }");
         sb.AppendLine("    th { color:var(--muted); font-weight:600; background:#f1f5f9; }");
+        sb.AppendLine("    .details-text { white-space: pre-line; }");
         sb.AppendLine("    .rec { color:#b45309; font-size:12px; margin-top:4px; }");
         sb.AppendLine("  </style>");
         sb.AppendLine("</head>");
@@ -84,7 +85,7 @@ public static class HtmlReportBuilder
                 sb.AppendLine($"          <td><span class=\"badge {BadgeClass(item.Severity)}\">{Enc(item.Severity.GetDisplayLabel())}</span></td>");
                 sb.AppendLine($"          <td>{Enc(item.Value)}</td>");
                 sb.AppendLine("          <td>");
-                sb.AppendLine($"            <div>{Enc(item.Details)}</div>");
+                sb.AppendLine($"            <div class=\"details-text\">{Enc(item.Details)}</div>");
                 if (!string.IsNullOrWhiteSpace(item.Recommendation))
                 {
                     sb.AppendLine($"            <div class=\"rec\">Empfehlung: {Enc(item.Recommendation)}</div>");

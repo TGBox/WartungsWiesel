@@ -69,7 +69,7 @@
                                     <TextBlock Text="{Binding Value}" FontSize="13.5" FontWeight="Medium"
                                                Foreground="{DynamicResource AccentBrush}" Margin="0,3,0,0" TextWrapping="Wrap" />
                                     <TextBlock Text="{Binding Details}" Style="{StaticResource MutedTextStyle}" Margin="0,4,0,0"
-                                               TextWrapping="Wrap"
+                                               TextWrapping="Wrap" LineHeight="19"
                                                Visibility="{Binding Details, Converter={StaticResource StringNotEmptyToVisConverter}}" />
                                     <TextBlock Text="{Binding Recommendation}" FontSize="12.5" FontWeight="Medium"
                                                Foreground="{DynamicResource StatusWarningBrush}" Margin="0,5,0,0" TextWrapping="Wrap"

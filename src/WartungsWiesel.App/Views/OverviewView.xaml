@@ -80,7 +80,7 @@
                                                 <Run Text=" — " />
                                                 <Run Text="{Binding Value, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" />
                                             </TextBlock>
-                                            <TextBlock Text="{Binding Details}" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                            <TextBlock Text="{Binding Details}" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" LineHeight="19" Margin="0,3,0,0"
                                                        Visibility="{Binding Details, Converter={StaticResource StringNotEmptyToVisConverter}}" />
                                             <TextBlock Text="{Binding Recommendation}" FontSize="12" FontWeight="Medium"
                                                        Foreground="{DynamicResource StatusWarningBrush}" TextWrapping="Wrap" Margin="0,3,0,0"

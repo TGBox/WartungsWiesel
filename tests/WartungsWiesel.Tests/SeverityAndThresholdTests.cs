@@ -35,6 +35,19 @@ public sealed class SeverityAndThresholdTests
     }
 
     [Fact]
+    public void ComputeOverallSeverity_PendingOptionalCheckDoesNotOverrideOk()
+    {
+        var items = new[]
+        {
+            CreateItem(CheckSeverity.Ok),
+            CreateItem(CheckSeverity.Info),
+            CreateItem(CheckSeverity.Pending)
+        };
+
+        Assert.Equal(CheckSeverity.Ok, ModuleScanResult.ComputeOverallSeverity(items));
+    }
+
+    [Fact]
     public void ComputeOverallSeverity_EmptyCollectionReturnsInfo()
     {
         Assert.Equal(CheckSeverity.Info, ModuleScanResult.ComputeOverallSeverity(Array.Empty<DiagnosticItem>()));

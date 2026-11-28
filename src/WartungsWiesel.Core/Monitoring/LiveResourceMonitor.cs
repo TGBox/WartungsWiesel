@@ -138,7 +138,8 @@ public sealed class LiveResourceMonitor : IDisposable
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up ||
-                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                    NetworkAdapterClassifier.IsFilterOrPseudoAdapter(nic.Name, nic.Description))
                 {
                     continue;
                 }
