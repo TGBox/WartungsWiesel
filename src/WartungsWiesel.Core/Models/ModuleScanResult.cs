@@ -18,7 +18,8 @@ public sealed record ModuleScanResult
 
     /// <summary>
     /// Computes the overall traffic-light severity from a collection of items.
-    /// Worst severity wins: Critical > Error > Warning > RequiresAdmin > Running > Pending > Ok/Info.
+    /// Worst severity wins: Critical > Error > Warning > RequiresAdmin > Running > Ok > Info > Pending.
+    /// Optional on-demand checks in Pending state do not override completed Ok/Info checks.
     /// </summary>
     public static CheckSeverity ComputeOverallSeverity(IEnumerable<DiagnosticItem> items)
     {
@@ -45,11 +46,14 @@ public sealed record ModuleScanResult
         if (list.Any(i => i.Severity == CheckSeverity.Running))
             return CheckSeverity.Running;
 
-        if (list.Any(i => i.Severity == CheckSeverity.Pending))
-            return CheckSeverity.Pending;
-
         if (list.Any(i => i.Severity == CheckSeverity.Ok))
             return CheckSeverity.Ok;
+
+        if (list.Any(i => i.Severity == CheckSeverity.Info))
+            return CheckSeverity.Info;
+
+        if (list.Any(i => i.Severity == CheckSeverity.Pending))
+            return CheckSeverity.Pending;
 
         return CheckSeverity.Info;
     }

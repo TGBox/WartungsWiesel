@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.Win32;
 using WartungsWiesel.Core.Configuration;
 using WartungsWiesel.Core.Models;
+using WartungsWiesel.Core.Services;
 
 namespace WartungsWiesel.Core.Diagnostics;
 
@@ -15,9 +16,6 @@ namespace WartungsWiesel.Core.Diagnostics;
 /// </summary>
 public sealed class NetworkConnectivityModule : IDiagnosticModule
 {
-    private static readonly string[] VpnMarkers =
-        ["vpn", "wireguard", "openvpn", "cisco", "anyconnect", "fortinet", "forticlient", "pulse", "globalprotect", "tap-windows", "wintun", "tailscale", "zerotier"];
-
     public DiagnosticCategory Category => DiagnosticCategory.NetworkConnectivity;
     public bool HasOnDemandCheck => true;
     public string? OnDemandActionLabel => "Geschwindigkeitstest starten";
@@ -80,20 +78,35 @@ public sealed class NetworkConnectivityModule : IDiagnosticModule
     {
         try
         {
-            var active = NetworkInterface.GetAllNetworkInterfaces()
+            var usableActive = NetworkInterface.GetAllNetworkInterfaces()
                 .Where(n => n.OperationalStatus == OperationalStatus.Up &&
                             n.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                            n.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
+                            n.NetworkInterfaceType != NetworkInterfaceType.Tunnel &&
+                            !NetworkAdapterClassifier.IsFilterOrPseudoAdapter(n.Name, n.Description))
                 .ToList();
 
-            var vpnAdapters = active
-                .Where(n => VpnMarkers.Any(m =>
-                    n.Description.Contains(m, StringComparison.OrdinalIgnoreCase) ||
-                    n.Name.Contains(m, StringComparison.OrdinalIgnoreCase)))
-                .Select(n => n.Name)
-                .ToList();
+            var vpnAdapters = new List<NetworkInterface>();
+            var primaryAdapters = new List<NetworkInterface>();
+            var virtualAdapters = new List<NetworkInterface>();
 
-            if (active.Count == 0)
+            foreach (var nic in usableActive)
+            {
+                if (NetworkAdapterClassifier.IsVpnAdapter(nic.Name, nic.Description))
+                {
+                    vpnAdapters.Add(nic);
+                    continue;
+                }
+
+                if (!HasUsableIpAddress(nic))
+                    continue;
+
+                if (NetworkAdapterClassifier.IsVirtualAdapter(nic.Name, nic.Description))
+                    virtualAdapters.Add(nic);
+                else
+                    primaryAdapters.Add(nic);
+            }
+
+            if (primaryAdapters.Count == 0 && vpnAdapters.Count == 0)
             {
                 return new DiagnosticItem
                 {
@@ -101,37 +114,65 @@ public sealed class NetworkConnectivityModule : IDiagnosticModule
                     Category = Category,
                     Title = "Netzwerkadapter & VPN",
                     Value = "Keine aktive Netzwerkverbindung",
-                    Details = "Kein aktiver LAN-, WLAN- oder VPN-Adapter gefunden.",
+                    Details = "Kein aktiver LAN-, WLAN- oder VPN-Adapter mit gültiger IP-Adresse gefunden.",
                     Recommendation = "Netzwerkkabel, WLAN-Verbindung oder Flugmodus prüfen.",
                     Severity = CheckSeverity.Critical,
                     JumpActionId = "network-connections"
                 };
             }
 
-            var summaries = active.Select(n =>
-            {
-                var props = n.GetIPProperties();
-                var ipv4 = props.UnicastAddresses
-                    .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork)?.Address.ToString() ?? "-";
-                var dns = props.DnsAddresses
-                    .Where(d => d.AddressFamily == AddressFamily.InterNetwork)
-                    .Select(d => d.ToString())
-                    .Take(2);
-                return $"{n.Name} ({n.NetworkInterfaceType}, IP: {ipv4}, DNS: {string.Join("/", dns)})";
-            });
+            var detailLines = new List<string>();
+            foreach (var nic in primaryAdapters)
+                detailLines.Add(FormatAdapterLine(nic, isVpn: false));
 
-            string vpnStatus = vpnAdapters.Count > 0
-                ? $"VPN erkannt: {string.Join(", ", vpnAdapters)}"
-                : "Kein aktiver VPN-Tunnel erkannt";
+            foreach (var vpn in vpnAdapters)
+                detailLines.Add(FormatAdapterLine(vpn, isVpn: true));
+
+            if (vpnAdapters.Count == 0)
+                detailLines.Add("• VPN: Kein aktiver VPN-Tunnel erkannt");
+
+            if (virtualAdapters.Count > 0)
+            {
+                var virtualSummaries = virtualAdapters.Select(v =>
+                {
+                    string ip = GetFirstIpv4(v) ?? "IPv6";
+                    return $"{v.Name} ({ip})";
+                });
+                detailLines.Add($"• Virtuelle Adapter ({virtualAdapters.Count}): {string.Join(", ", virtualSummaries)}");
+            }
+
+            string value = BuildAdapterSummaryValue(primaryAdapters, vpnAdapters);
+
+            var severity = CheckSeverity.Ok;
+            string recommendation = string.Empty;
+
+            if (primaryAdapters.Count > 0 && vpnAdapters.Count == 0)
+            {
+                bool allApipa = primaryAdapters.All(n =>
+                {
+                    string? ip = GetFirstIpv4(n);
+                    return ip is not null && ip.StartsWith("169.254.", StringComparison.Ordinal);
+                });
+                bool anyGateway = primaryAdapters.Any(HasIpv4Gateway);
+
+                if (allApipa || !anyGateway)
+                {
+                    severity = CheckSeverity.Warning;
+                    recommendation = allApipa
+                        ? "Nur APIPA-Notfalladresse (169.254.x.x) bezogen – kein DHCP-Server erreichbar. Router, Netzwerkkabel oder WLAN prüfen."
+                        : "Kein IPv4-Standardgateway konfiguriert. Internetzugriff könnte blockiert sein.";
+                }
+            }
 
             return new DiagnosticItem
             {
                 Id = "net-adapters",
                 Category = Category,
                 Title = "Netzwerkadapter & VPN",
-                Value = $"{active.Count} aktive Verbindung(en)" + (vpnAdapters.Count > 0 ? " (inkl. VPN)" : string.Empty),
-                Details = $"{vpnStatus} | {string.Join(" ; ", summaries)}",
-                Severity = CheckSeverity.Ok,
+                Value = value,
+                Details = string.Join("\n", detailLines),
+                Recommendation = recommendation,
+                Severity = severity,
                 JumpActionId = "network-connections"
             };
         }
@@ -148,6 +189,115 @@ public sealed class NetworkConnectivityModule : IDiagnosticModule
                 JumpActionId = "network-connections"
             };
         }
+    }
+
+    private static bool HasUsableIpAddress(NetworkInterface nic)
+    {
+        try
+        {
+            var unicast = nic.GetIPProperties().UnicastAddresses;
+            return unicast.Any(a =>
+                a.Address.AddressFamily == AddressFamily.InterNetwork ||
+                (a.Address.AddressFamily == AddressFamily.InterNetworkV6 && !a.Address.IsIPv6LinkLocal));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? GetFirstIpv4(NetworkInterface nic)
+    {
+        try
+        {
+            return nic.GetIPProperties().UnicastAddresses
+                .FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                ?.Address.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool HasIpv4Gateway(NetworkInterface nic)
+    {
+        try
+        {
+            return nic.GetIPProperties().GatewayAddresses
+                .Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                          !IPAddress.Any.Equals(g.Address));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string BuildAdapterSummaryValue(
+        IReadOnlyList<NetworkInterface> primaryAdapters,
+        IReadOnlyList<NetworkInterface> vpnAdapters)
+    {
+        string baseText;
+        if (primaryAdapters.Count == 1)
+        {
+            var nic = primaryAdapters[0];
+            var parts = new List<string> { $"{nic.Name} aktiv" };
+            string? ip = GetFirstIpv4(nic);
+            if (!string.IsNullOrWhiteSpace(ip))
+                parts.Add(ip);
+
+            string speed = NetworkAdapterClassifier.FormatLinkSpeed(nic.Speed);
+            if (!string.IsNullOrWhiteSpace(speed))
+                parts.Add(speed);
+
+            baseText = string.Join(" • ", parts);
+        }
+        else if (primaryAdapters.Count > 1)
+        {
+            string names = string.Join(", ", primaryAdapters.Select(n => n.Name));
+            baseText = $"{primaryAdapters.Count} aktive Verbindungen ({names})";
+        }
+        else
+        {
+            string vpnNames = string.Join(", ", vpnAdapters.Select(v => v.Name));
+            return $"VPN aktiv ({vpnNames})";
+        }
+
+        if (vpnAdapters.Count > 0)
+            baseText += " • VPN aktiv";
+
+        return baseText;
+    }
+
+    private static string FormatAdapterLine(NetworkInterface nic, bool isVpn)
+    {
+        var props = nic.GetIPProperties();
+        string ipv4 = GetFirstIpv4(nic) ?? "-";
+        string gateway = props.GatewayAddresses
+            .FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.Any.Equals(g.Address))
+            ?.Address.ToString() ?? "-";
+
+        var dnsList = props.DnsAddresses
+            .Where(d => d.AddressFamily == AddressFamily.InterNetwork)
+            .Select(d => d.ToString())
+            .Take(2)
+            .ToList();
+        string dns = dnsList.Count > 0 ? string.Join(", ", dnsList) : "-";
+
+        string typeLabel = isVpn
+            ? "VPN"
+            : nic.NetworkInterfaceType switch
+            {
+                NetworkInterfaceType.Ethernet or NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetT => "LAN",
+                NetworkInterfaceType.Wireless80211 => "WLAN",
+                _ => nic.NetworkInterfaceType.ToString()
+            };
+
+        string speed = NetworkAdapterClassifier.FormatLinkSpeed(nic.Speed);
+        string meta = string.IsNullOrWhiteSpace(speed) ? typeLabel : $"{typeLabel}, {speed}";
+
+        return $"• {nic.Name} ({meta}) — IPv4: {ipv4} | Gateway: {gateway} | DNS: {dns}";
     }
 
     private DiagnosticItem InspectSystemProxy()
@@ -262,7 +412,7 @@ public sealed class NetworkConnectivityModule : IDiagnosticModule
                 {
                     using var cert2 = new X509Certificate2(remoteCert);
                     int daysLeft = (int)(cert2.NotAfter - DateTime.Now).TotalDays;
-                    tlsSummary = $"TLS OK ({sslStream.SslProtocol}), Aussteller: {cert2.GetNameInfo(X509NameType.SimpleName, forIssuer: true)}, gültig noch {daysLeft} Tage";
+                    tlsSummary = $"TLS: {sslStream.SslProtocol} OK | Aussteller: {cert2.GetNameInfo(X509NameType.SimpleName, forIssuer: true)} | Gültig noch {daysLeft} Tage";
                     if (daysLeft < 14 && severity < CheckSeverity.Warning)
                     {
                         severity = CheckSeverity.Warning;
@@ -277,7 +427,7 @@ public sealed class NetworkConnectivityModule : IDiagnosticModule
                 Category = Category,
                 Title = $"Ziel-Server: {rule.DisplayName}",
                 Value = $"Erreichbar (DNS {dnsMs} ms, TCP {tcpMs} ms)",
-                Details = $"{rule.Host}:{rule.Port} ({addresses[0]}) | {tlsSummary}",
+                Details = $"Ziel: {rule.Host}:{rule.Port} ({addresses[0]})\n{tlsSummary}",
                 Recommendation = recommendation,
                 Severity = severity
             };
