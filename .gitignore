@@ -19,3 +19,13 @@ dist/
 build/
 tmp/
 *.log
+
+
+# .NET Build- & Publish-Ausgaben
+bin/
+obj/
+publish/
+.vs/
+*.user
+*.suo
+TestResults/

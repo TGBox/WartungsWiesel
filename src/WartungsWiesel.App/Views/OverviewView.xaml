@@ -1,0 +1,159 @@
+<UserControl x:Class="WartungsWiesel.App.Views.OverviewView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="24,20">
+        <StackPanel>
+            <!-- Page Header -->
+            <TextBlock Text="Diagnose-Übersicht" Style="{StaticResource PageTitleStyle}" />
+            <TextBlock Margin="0,4,0,18" Style="{StaticResource MutedTextStyle}">
+                <Run Text="Rechner: " />
+                <Run Text="{Binding DisplayedMachineName, Mode=OneWay}" FontWeight="SemiBold" />
+                <Run Text="  •  Benutzer: " />
+                <Run Text="{Binding DisplayedUserName, Mode=OneWay}" FontWeight="SemiBold" />
+                <Run Text="  •  Rechte: " />
+                <Run Text="{Binding ElevationBadgeText, Mode=OneWay}" FontWeight="SemiBold" />
+                <Run Text="  •  " />
+                <Run Text="{Binding LastScanSummary, Mode=OneWay}" />
+            </TextBlock>
+
+            <!-- 4 KPI Cards -->
+            <UniformGrid Columns="4" Margin="0,0,0,20">
+                <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="Kritisch / Fehler" Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="{Binding CriticalCount}" FontSize="28" FontWeight="Bold"
+                                   Foreground="{DynamicResource StatusCriticalBrush}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorderStyle}" Margin="5,0,5,0">
+                    <StackPanel>
+                        <TextBlock Text="Warnungen" Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="{Binding WarningCount}" FontSize="28" FontWeight="Bold"
+                                   Foreground="{DynamicResource StatusWarningBrush}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorderStyle}" Margin="5,0,5,0">
+                    <StackPanel>
+                        <TextBlock Text="OK" Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="{Binding OkCount}" FontSize="28" FontWeight="Bold"
+                                   Foreground="{DynamicResource StatusOkBrush}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorderStyle}" Margin="10,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="Admin erforderlich" Style="{StaticResource MutedTextStyle}" />
+                        <TextBlock Text="{Binding AdminRequiredCount}" FontSize="28" FontWeight="Bold"
+                                   Foreground="{DynamicResource StatusAdminBrush}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- Prioritized Findings -->
+            <TextBlock Text="Auffälligkeiten &amp; Handlungsbedarf" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+            <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,22">
+                <StackPanel>
+                    <TextBlock Text="Aktuell keine kritischen Probleme oder Warnungen erkannt."
+                               Foreground="{DynamicResource StatusOkBrush}"
+                               FontWeight="SemiBold"
+                               Visibility="{Binding HighlightedFindings.Count, Converter={StaticResource BoolToVisConverter}, ConverterParameter=Invert}" />
+
+                    <ItemsControl ItemsSource="{Binding HighlightedFindings}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,10,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Border Grid.Column="0" Style="{StaticResource SeverityBadgeBorderStyle}" Tag="{Binding Severity}"
+                                                VerticalAlignment="Top" Margin="0,2,12,0">
+                                            <TextBlock Style="{StaticResource SeverityBadgeTextStyle}" Tag="{Binding Severity}"
+                                                       Text="{Binding Severity, Converter={StaticResource SeverityToLabelConverter}}" />
+                                        </Border>
+
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap">
+                                                <Run Text="{Binding Title, Mode=OneWay}" />
+                                                <Run Text=" — " />
+                                                <Run Text="{Binding Value, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Details}" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                       Visibility="{Binding Details, Converter={StaticResource StringNotEmptyToVisConverter}}" />
+                                            <TextBlock Text="{Binding Recommendation}" FontSize="12" FontWeight="Medium"
+                                                       Foreground="{DynamicResource StatusWarningBrush}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                       Visibility="{Binding Recommendation, Converter={StaticResource StringNotEmptyToVisConverter}}" />
+                                        </StackPanel>
+
+                                        <Button Grid.Column="2" Style="{StaticResource AppButtonStyle}" Margin="12,0,0,0"
+                                                VerticalAlignment="Center"
+                                                Visibility="{Binding JumpActionId, Converter={StaticResource StringNotEmptyToVisConverter}}"
+                                                Command="{Binding DataContext.OpenJumpActionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding JumpActionId}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Data="{StaticResource IconOpenExternal}" Fill="{DynamicResource TextPrimaryBrush}"
+                                                      Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" />
+                                                <TextBlock Text="{Binding JumpActionId, Converter={StaticResource JumpActionLabelConverter}}" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
+            <!-- 7 Module Status Cards -->
+            <TextBlock Text="Alle Diagnose-Kategorien" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,10" />
+            <ItemsControl ItemsSource="{Binding Categories}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Button Width="310" Margin="0,0,12,12" Padding="0" Cursor="Hand"
+                                Command="{Binding DataContext.SelectCategoryCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                CommandParameter="{Binding}">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Card" Style="{StaticResource CardBorderStyle}">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontSize="14.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                                                <Border Grid.Column="1" Style="{StaticResource SeverityBadgeBorderStyle}" Tag="{Binding OverallSeverity}">
+                                                    <TextBlock Style="{StaticResource SeverityBadgeTextStyle}" Tag="{Binding OverallSeverity}"
+                                                               Text="{Binding OverallSeverity, Converter={StaticResource SeverityToLabelConverter}}" />
+                                                </Border>
+                                            </Grid>
+                                            <TextBlock Text="{Binding Description}" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" MinHeight="34" />
+                                            <TextBlock Margin="0,10,0,0" Style="{StaticResource MutedTextStyle}">
+                                                <Run Text="{Binding Items.Count, Mode=OneWay}" />
+                                                <Run Text=" Prüfungen • " />
+                                                <Run Text="{Binding DurationText, Mode=OneWay}" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
