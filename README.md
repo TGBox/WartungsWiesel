@@ -114,6 +114,30 @@ Die fertige Einzeldatei liegt anschließend unter `publish\WartungsWiesel.exe` (
 
 ---
 
+## Release-Workflow & SemVer Pre-Push-Hook
+
+Das Repository enthält versionierte Git-Hooks unter `.githooks/` sowie einen automatischen GitHub-Actions-Release-Workflow unter `.github/workflows/release.yml`.
+
+### Einmalige Aktivierung nach dem Klonen
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+### Ablauf bei `git push`
+
+1. Der `pre-push`-Hook prüft Markdown/JSON und führt bei Codeänderungen `dotnet test` aus.
+2. Anschließend fragt er interaktiv den gewünschten **SemVer-Bump** ab (`1) Patch`, `2) Minor`, `3) Major` oder `s) Überspringen` – mit Vorschlag anhand der Conventional Commits seit dem letzten Tag).
+3. Bei Auswahl eines Bumps erstellt der Hook automatisch ein annotiertes Tag `vX.Y.Z` und pusht es an `origin`.
+4. Das Tag startet auf GitHub den Workflow **Release WartungsWiesel EXE** (`.github/workflows/release.yml`), der unter Windows 64-Bit baut, alle Tests ausführt und anschließend **`WartungsWiesel.exe`** samt **`WartungsWiesel.exe.sha256`** sowohl als **GitHub Release Asset** (unter *Releases*) als auch als **Workflow-Artefakt** (unter *Actions*) zum Download bereitstellt.
+
+### Steuerung über Umgebungsvariablen (z. B. Skripte / IDEs)
+
+- `GIT_PRE_PUSH_SKIP_BUMP=1` – SemVer-Abfrage für diesen Push überspringen
+- `GIT_PRE_PUSH_BUMP=patch|minor|major|skip` – Bump ohne interaktive Rückfrage festlegen
+
+---
+
 ## Bekannte Einschränkungen & Hinweise
 
 - **Standardbenutzer vs. Admin-Rechte:** Ohne Administratorrechte sind bestimmte Prüfungen (z. B. das Windows-Sicherheitsprotokoll oder Prozess-CPU-Zeiten geschützter Systemprozesse) eingeschränkt und werden entsprechend gekennzeichnet.

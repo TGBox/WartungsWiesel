@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- 2026-11-29 (fef100b): fix: fix display layout for the network info
+- 2026-11-29 (305d98d): feat: add new release hook before push to bump semver and generate a tag and a build artifact
+- 2026-11-29 (2d5b331): Merge pull request #3 from TGBox/network-display-fix
+- 2026-11-29 (2baf316): fix: fix display layout for the network info
 - 2026-11-28 (3b3182f): Merge pull request #2 from TGBox/readme-fix and close
 - 2026-11-28 (cbddd78): fix: add readme text
 - 2026-11-28 (0bc9d26): Merge pull request #1 from TGBox/develop
