@@ -114,27 +114,25 @@ Die fertige Einzeldatei liegt anschließend unter `publish\WartungsWiesel.exe` (
 
 ---
 
-## Release-Workflow & SemVer Pre-Push-Hook
+## Release-Workflow & Git-Hooks
 
-Das Repository enthält versionierte Git-Hooks unter `.githooks/` sowie einen automatischen GitHub-Actions-Release-Workflow unter `.github/workflows/release.yml`.
+Das Repository nutzt versionierte Git-Hooks unter `.githooks/` sowie einen automatischen GitHub-Actions-Release-Workflow unter `.github/workflows/release.yml`.
 
-### Einmalige Aktivierung nach dem Klonen
+### Einmalige Aktivierung der Hooks nach dem Klonen
 
 ```powershell
 git config core.hooksPath .githooks
 ```
 
-### Ablauf bei `git push`
+### Ablauf über Feature-Branch & Pull Request auf `main`
 
-1. Der `pre-push`-Hook prüft Markdown/JSON und führt bei Codeänderungen `dotnet test` aus.
-2. Anschließend fragt er interaktiv den gewünschten **SemVer-Bump** ab (`1) Patch`, `2) Minor`, `3) Major` oder `s) Überspringen` – mit Vorschlag anhand der Conventional Commits seit dem letzten Tag).
-3. Bei Auswahl eines Bumps erstellt der Hook automatisch ein annotiertes Tag `vX.Y.Z` und pusht es an `origin`.
-4. Das Tag startet auf GitHub den Workflow **Release WartungsWiesel EXE** (`.github/workflows/release.yml`), der unter Windows 64-Bit baut, alle Tests ausführt und anschließend **`WartungsWiesel.exe`** samt **`WartungsWiesel.exe.sha256`** sowohl als **GitHub Release Asset** (unter *Releases*) als auch als **Workflow-Artefakt** (unter *Actions*) zum Download bereitstellt.
-
-### Steuerung über Umgebungsvariablen (z. B. Skripte / IDEs)
-
-- `GIT_PRE_PUSH_SKIP_BUMP=1` – SemVer-Abfrage für diesen Push überspringen
-- `GIT_PRE_PUSH_BUMP=patch|minor|major|skip` – Bump ohne interaktive Rückfrage festlegen
+1. Der lokale `pre-push`-Hook blockiert direkte Pushes auf `main`/`master`, prüft Markdown/JSON und führt bei Codeänderungen `dotnet test` aus (ohne SemVer-Rückfragen auf Feature-Branches).
+2. Sobald ein Pull Request auf GitHub in **`main` gemergt** wird, startet automatisch der Workflow **Release WartungsWiesel EXE** (`.github/workflows/release.yml`).
+3. Der Workflow ermittelt die nächste **SemVer-Version** automatisch:
+   - Über PR-Labels (`major`, `minor`, `patch` oder `skip-release` zum Überspringen), sonst
+   - anhand der Conventional Commits seit dem letzten Tag (`BREAKING CHANGE` / `!:` -> Major, `feat:` -> Minor, sonst Patch).
+4. Nach erfolgreichem Build und Testlauf unter Windows 64-Bit taggt der Workflow automatisch `vX.Y.Z` und stellt **`WartungsWiesel.exe`** samt **`WartungsWiesel.exe.sha256`** sowohl als **GitHub Release Asset** (unter *Releases*) als auch als **Workflow-Artefakt** (unter *Actions*) zum Download bereit.
+5. Alternativ lässt sich ein Release jederzeit manuell über GitHub Actions (**Run workflow** / `workflow_dispatch`) mit wählbarem Bump oder fester Versionsnummer anstoßen.
 
 ---
 

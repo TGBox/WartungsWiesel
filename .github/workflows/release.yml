@@ -2,58 +2,165 @@ name: Release WartungsWiesel EXE
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches:
+      - "main"
   workflow_dispatch:
     inputs:
+      bump:
+        description: "SemVer bump strategy"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
       version:
-        description: "SemVer version without leading 'v' (e.g. 1.0.0)"
+        description: "Optional explicit SemVer version without leading 'v' (e.g. 1.2.0)"
         required: false
         type: string
 
 permissions:
   contents: write
+  pull-requests: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
-    name: Build, Test & Publish Single-File EXE
+    name: Auto-SemVer, Build, Test & Release EXE
     runs-on: windows-latest
     defaults:
       run:
         shell: pwsh
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history & tags)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
 
-      - name: Resolve release version
+      - name: Determine SemVer version
+        id: semver
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $rawVersion = if ($env:GITHUB_REF_TYPE -eq "tag") {
-            $env:GITHUB_REF_NAME -replace '^v', ''
-          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
-            "${{ inputs.version }}" -replace '^v', ''
-          } else {
-            "1.0.0"
+          $skipRelease = $false
+
+          if ($env:GITHUB_EVENT_NAME -eq "push") {
+            $existingHeadTags = @(git tag --points-at HEAD "v*.*.*" 2>$null)
+            if ($existingHeadTags.Count -gt 0) {
+              Write-Output "HEAD is already tagged ($($existingHeadTags -join ', ')); skipping duplicate release."
+              $skipRelease = $true
+            }
           }
 
-          if ($rawVersion -notmatch '^\d+\.\d+\.\d+$') {
-            Write-Error "Invalid SemVer version '$rawVersion'. Expected X.Y.Z."
+          # Check associated PR labels on merge commits (best-effort)
+          $prLabelBump = ""
+          if (-not $skipRelease -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+            try {
+              $headers = @{
+                Authorization = "Bearer $env:GITHUB_TOKEN"
+                Accept        = "application/vnd.github+json"
+              }
+              $uri = "https://api.github.com/repos/$($env:GITHUB_REPOSITORY)/commits/$($env:GITHUB_SHA)/pulls"
+              $prs = Invoke-RestMethod -Uri $uri -Headers $headers -Method Get
+              $labels = @($prs | ForEach-Object { $_.labels } | ForEach-Object { $_.name.ToLowerInvariant() })
+
+              if ($labels -contains "skip-release" -or $labels -contains "release:skip") {
+                Write-Output "Found skip-release label on associated PR; skipping release."
+                $skipRelease = $true
+              } elseif ($labels -contains "major" -or $labels -contains "release:major") {
+                $prLabelBump = "major"
+              } elseif ($labels -contains "minor" -or $labels -contains "release:minor") {
+                $prLabelBump = "minor"
+              } elseif ($labels -contains "patch" -or $labels -contains "release:patch") {
+                $prLabelBump = "patch"
+              }
+            } catch {
+              Write-Output "Could not inspect PR labels (continuing with Conventional Commits): $($_.Exception.Message)"
+            }
+          }
+
+          if ($skipRelease) {
+            "SKIP_RELEASE=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            return
+          }
+
+          $latestTag = (git tag -l "v*.*.*" --sort=-v:refname | Select-Object -First 1)
+          $appVersion = ""
+
+          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $appVersion = $env:INPUT_VERSION.Trim() -replace '^v', ''
+          } elseif ([string]::IsNullOrWhiteSpace($latestTag)) {
+            $csproj = Get-Content "src/WartungsWiesel.App/WartungsWiesel.App.csproj" -Raw
+            if ($csproj -match '<Version>(\d+\.\d+\.\d+)</Version>') {
+              $appVersion = $Matches[1]
+            } else {
+              $appVersion = "1.0.0"
+            }
+          } else {
+            $current = $latestTag.Trim() -replace '^v', ''
+            $parts = $current.Split('.')
+            $maj = [int]$parts[0]
+            $min = [int]$parts[1]
+            $pat = [int]$parts[2]
+
+            $bump = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_BUMP) -and $env:INPUT_BUMP -ne "auto") {
+              $env:INPUT_BUMP.ToLowerInvariant()
+            } elseif (-not [string]::IsNullOrWhiteSpace($prLabelBump)) {
+              $prLabelBump
+            } else {
+              $logText = (git log "$latestTag..HEAD" --pretty=%B 2>$null) -join "`n"
+              $subjects = @(git log "$latestTag..HEAD" --pretty=%s 2>$null)
+
+              $isMajor = ($logText -match 'BREAKING[ -]CHANGE') -or
+                         ($subjects | Where-Object { $_ -match '^[a-zA-Z0-9_-]+(\([^)]+\))?!:' -or $_ -match '^breaking(\([^)]+\))?:' }).Count -gt 0
+              $isMinor = ($subjects | Where-Object { $_ -match '^feat(\([^)]+\))?:' }).Count -gt 0
+
+              if ($isMajor) { "major" } elseif ($isMinor) { "minor" } else { "patch" }
+            }
+
+            switch ($bump) {
+              "major" { $appVersion = "$($maj + 1).0.0" }
+              "minor" { $appVersion = "$maj.$($min + 1).0" }
+              default { $appVersion = "$maj.$min.$($pat + 1)" }
+            }
+          }
+
+          if ($appVersion -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Error "Invalid SemVer version '$appVersion'. Expected X.Y.Z."
             exit 1
           }
 
-          "APP_VERSION=$rawVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "TAG_NAME=v$rawVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Output "Resolved version: $rawVersion"
+          $tagName = "v$appVersion"
+          $existingTag = git rev-parse -q --verify "refs/tags/$tagName" 2>$null
+          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingTag)) {
+            Write-Error "Tag '$tagName' already exists. Aborting release."
+            exit 1
+          }
+
+          "SKIP_RELEASE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAG_NAME=$tagName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "Latest tag: '$latestTag' -> Next release: '$tagName'"
 
       - name: Restore NuGet packages
+        if: env.SKIP_RELEASE != 'true'
         run: dotnet restore WartungsWiesel.sln
 
       - name: Build solution (Release)
+        if: env.SKIP_RELEASE != 'true'
         run: >
           dotnet build WartungsWiesel.sln -c Release --no-restore
           -p:Version=$env:APP_VERSION
@@ -61,9 +168,11 @@ jobs:
           -p:FileVersion="$($env:APP_VERSION).0"
 
       - name: Run automated tests
+        if: env.SKIP_RELEASE != 'true'
         run: dotnet test WartungsWiesel.sln -c Release --no-build --verbosity normal
 
       - name: Publish portable single-file EXE (win-x64)
+        if: env.SKIP_RELEASE != 'true'
         run: >
           dotnet publish src/WartungsWiesel.App/WartungsWiesel.App.csproj -c Release -r win-x64
           --self-contained true
@@ -76,6 +185,7 @@ jobs:
           -o publish
 
       - name: Generate SHA256 checksum
+        if: env.SKIP_RELEASE != 'true'
         run: |
           $exePath = "publish/WartungsWiesel.exe"
           if (-not (Test-Path $exePath)) {
@@ -87,6 +197,7 @@ jobs:
           Get-Item $exePath, "publish/WartungsWiesel.exe.sha256" | Select-Object Name, Length
 
       - name: Upload workflow artifacts
+        if: env.SKIP_RELEASE != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: WartungsWiesel-v${{ env.APP_VERSION }}-win-x64
@@ -95,8 +206,16 @@ jobs:
             publish/WartungsWiesel.exe.sha256
           retention-days: 90
 
-      - name: Create or update GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Create and push release tag
+        if: env.SKIP_RELEASE != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a $env:TAG_NAME -m "Release $env:TAG_NAME" HEAD
+          git push origin "refs/tags/$env:TAG_NAME"
+
+      - name: Create GitHub Release with EXE asset
+        if: env.SKIP_RELEASE != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
