@@ -94,7 +94,7 @@ jobs:
 
           if ($skipRelease) {
             "SKIP_RELEASE=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            return
+            exit 0
           }
 
           $latestTag = (git tag -l "v*.*.*" --sort=-v:refname | Select-Object -First 1)
@@ -144,8 +144,8 @@ jobs:
           }
 
           $tagName = "v$appVersion"
-          $existingTag = git rev-parse -q --verify "refs/tags/$tagName" 2>$null
-          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingTag)) {
+          $existingTag = (git tag -l $tagName | Select-Object -First 1)
+          if (-not [string]::IsNullOrWhiteSpace($existingTag)) {
             Write-Error "Tag '$tagName' already exists. Aborting release."
             exit 1
           }
@@ -154,6 +154,7 @@ jobs:
           "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TAG_NAME=$tagName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Output "Latest tag: '$latestTag' -> Next release: '$tagName'"
+          exit 0
 
       - name: Restore NuGet packages
         if: env.SKIP_RELEASE != 'true'
