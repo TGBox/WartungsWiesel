@@ -73,7 +73,7 @@ public sealed class GraphicsRuntimesLogsModule : IDiagnosticModule
         bool highDpi = monitors.Any(m => m.ScalingPercent > 125);
 
         var descriptions = monitors.Select((m, idx) =>
-            $"#{idx + 1}{(m.IsPrimary ? " (Primär)" : string.Empty)}: {m.WidthPx}×{m.HeightPx} px @ {m.ScalingPercent} %");
+            $"• Monitor #{idx + 1}{(m.IsPrimary ? " (Primär)" : string.Empty)}: {m.WidthPx}×{m.HeightPx} px @ {m.ScalingPercent} %");
 
         var severity = mixedDpi || highDpi ? CheckSeverity.Info : CheckSeverity.Ok;
         string recommendation = mixedDpi
@@ -88,7 +88,7 @@ public sealed class GraphicsRuntimesLogsModule : IDiagnosticModule
             Category = Category,
             Title = "Monitore & DPI-Skalierung",
             Value = $"{monitors.Count} Monitor(e) ({string.Join(", ", monitors.Select(m => $"{m.ScalingPercent}%"))})",
-            Details = string.Join(" | ", descriptions),
+            Details = string.Join("\n", descriptions),
             Recommendation = recommendation,
             Severity = severity,
             JumpActionId = "display-settings"
@@ -282,13 +282,26 @@ public sealed class GraphicsRuntimesLogsModule : IDiagnosticModule
         }
 
         var distinct = found.Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(x => x).ToList();
+        string details;
+        if (distinct.Count == 0)
+        {
+            details = "Kein Eintrag unter Uninstall gefunden.";
+        }
+        else
+        {
+            var lines = distinct.Take(8).Select(pkg => $"• {pkg}").ToList();
+            if (distinct.Count > 8)
+                lines.Add($"• … sowie {distinct.Count - 8} weitere Pakete");
+            details = string.Join("\n", lines);
+        }
+
         return new DiagnosticItem
         {
             Id = "rt-vcredist",
             Category = Category,
             Title = "Visual C++ Redistributables",
             Value = distinct.Count > 0 ? $"{distinct.Count} Paket(e) installiert" : "Keine VC++ Redistributables gefunden",
-            Details = distinct.Count > 0 ? string.Join(" | ", distinct.Take(6)) : "Kein Eintrag unter Uninstall gefunden.",
+            Details = details,
             Severity = distinct.Count > 0 ? CheckSeverity.Ok : CheckSeverity.Info
         };
     }
@@ -349,7 +362,7 @@ public sealed class GraphicsRuntimesLogsModule : IDiagnosticModule
                 : $"{logs.Count} Logdatei(en), {totalErrors} Fehlerzeile(n)",
             Details = logs.Count == 0
                 ? "Hinweis: Firmen-Logpfade können in CompanyDiagnosticProfile.cs (LogSources) angepasst werden."
-                : string.Join(" | ", logs.Select(l => $"{Path.GetFileName(l.FilePath)} ({l.ErrorLineCount} Fehler)")),
+                : string.Join("\n", logs.Select(l => $"• {Path.GetFileName(l.FilePath)} ({l.ErrorLineCount} Fehler, {l.FileSizeBytes / 1024d:F0} KB)")),
             Recommendation = totalErrors > 0
                 ? "Log-Vorschau unten prüfen oder vollständiges Diagnose-ZIP für 2nd-Level-Support exportieren."
                 : string.Empty,

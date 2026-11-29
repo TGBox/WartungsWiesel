@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- 2026-11-29 (303be6d): fix(gitflow): fix issue with release flow
+- 2026-11-29 (8c247df): fix(ui): fix text formatting in the other view widgets
+- 2026-11-29 (bdf4a08): Merge pull request #6 from TGBox/gitfix
+- 2026-11-29 (e688e9a): fix(gitflow): fix issue with release flow
 - 2026-11-29 (2cb3e5d): Merge pull request #5 from TGBox/gitflow-fix
 - 2026-11-29 (e289349): fix(git): adjust gitflow to create artifacts correctly
 - 2026-11-29 (1b27fd5): Merge pull request #4 from TGBox/release-hook

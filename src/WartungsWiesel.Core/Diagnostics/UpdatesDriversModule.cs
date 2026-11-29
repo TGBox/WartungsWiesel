@@ -163,7 +163,11 @@ public sealed class UpdatesDriversModule : IDiagnosticModule
             for (int i = 0; i < Math.Min(count, 5); i++)
             {
                 string title = (string)result.Updates.Item(i).Title;
-                titles.Add(title);
+                titles.Add($"• {title}");
+            }
+            if (count > 5)
+            {
+                titles.Add($"• … sowie {count - 5} weitere Update(s)");
             }
 
             string modeLabel = onlineSearch ? "Online-Suche" : "Lokaler Update-Cache";
@@ -179,7 +183,7 @@ public sealed class UpdatesDriversModule : IDiagnosticModule
                     ? (onlineSearch
                         ? "Online-Abfrage gegen Windows Update ergab keine offenen Software-Updates."
                         : "Hinweis: Im Offline-Cache werden ggf. noch nicht synchronisierte Updates nicht angezeigt. Für Live-Prüfung „Online nach Windows-Updates suchen“ nutzen.")
-                    : string.Join(" | ", titles),
+                    : string.Join("\n", titles),
                 Recommendation = count > 0
                     ? "Ausstehende Windows-Updates installieren und anschließend neu starten."
                     : string.Empty,
