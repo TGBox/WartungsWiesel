@@ -11,6 +11,16 @@ using WartungsWiesel.Core.Services;
 namespace WartungsWiesel.Core.Diagnostics;
 
 /// <summary>
+/// Represents a single parsed event entry prior to grouping and formatting.
+/// </summary>
+public sealed record EventHighlightEntry(
+    DateTimeOffset Timestamp,
+    string Provider,
+    long EventId,
+    string Message,
+    bool IsRelevant);
+
+/// <summary>
 /// Inspects recent Windows Event Log crashes, Antivirus/Firewall status, and NTP system clock skew.
 /// </summary>
 public sealed class EventLogSecurityModule : IDiagnosticModule
@@ -67,7 +77,7 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
             using var reader = new EventLogReader(query);
             int totalErrors = 0;
             int relevantErrors = 0;
-            var highlights = new List<string>();
+            var entries = new List<EventHighlightEntry>();
             const int maxEventsToScan = 250;
 
             while (reader.ReadEvent() is { } record)
@@ -83,24 +93,25 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
                     if (isRelevant)
                         relevantErrors++;
 
-                    if (highlights.Count < 4 && (isRelevant || totalErrors <= 4))
+                    string msg = string.Empty;
+                    try
                     {
-                        string msg = string.Empty;
-                        try
-                        {
-                            msg = record.FormatDescription() ?? string.Empty;
-                        }
-                        catch
-                        {
-                            // Event provider message DLL may be missing.
-                        }
-
-                        string firstLine = msg.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? $"Event-ID {record.Id}";
-                        if (firstLine.Length > 110)
-                            firstLine = firstLine[..110] + "…";
-
-                        highlights.Add($"{record.TimeCreated:dd.MM HH:mm} [{provider} #{record.Id}] {firstLine}");
+                        msg = record.FormatDescription() ?? string.Empty;
                     }
+                    catch
+                    {
+                        // Event provider message DLL may be missing.
+                    }
+
+                    string firstLine = msg.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? $"Event-ID {record.Id}";
+                    if (firstLine.Length > 120)
+                        firstLine = firstLine[..120] + "…";
+
+                    var timestamp = record.TimeCreated.HasValue
+                        ? new DateTimeOffset(record.TimeCreated.Value)
+                        : DateTimeOffset.Now;
+
+                    entries.Add(new EventHighlightEntry(timestamp, provider, record.Id, firstLine, isRelevant));
 
                     if (totalErrors >= maxEventsToScan)
                         break;
@@ -116,6 +127,7 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
                         : CheckSeverity.Ok;
 
             string countLabel = totalErrors >= maxEventsToScan ? $"mind. {totalErrors}" : totalErrors.ToString();
+            string formattedDetails = FormatGroupedEventHighlights(entries);
             return new DiagnosticItem
             {
                 Id = $"evt-{logName.ToLowerInvariant()}",
@@ -124,9 +136,9 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
                 Value = totalErrors == 0
                     ? "0 kritische Fehler"
                     : $"{countLabel} Fehler ({relevantErrors} absturz-/datenträgerrelevant)",
-                Details = highlights.Count > 0
-                    ? string.Join(" || ", highlights)
-                    : "Keine kritischen oder Fehler-Ereignisse im Zeitraum gefunden.",
+                Details = string.IsNullOrEmpty(formattedDetails)
+                    ? "Keine kritischen oder Fehler-Ereignisse im Zeitraum gefunden."
+                    : formattedDetails,
                 Recommendation = totalErrors >= thresholds.EventLogErrorWarningCount || relevantErrors > 0
                     ? "Auffällige Fehler in der Windows-Ereignisanzeige prüfen (Abstürze, .NET-Fehler oder Datenträgerwarnungen)."
                     : string.Empty,
@@ -263,7 +275,7 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
             bool anyEnabled = products.Any(p => p.Enabled);
             bool allUpToDate = products.Where(p => p.Enabled).All(p => p.UpToDate);
             var summary = products.Select(p =>
-                $"{p.Name} ({(p.Enabled ? "Aktiv" : "Inaktiv")}, {(p.UpToDate ? "Aktuell" : "Veraltet")})");
+                $"• {p.Name}: {(p.Enabled ? "Aktiv" : "Inaktiv")}, {(p.UpToDate ? "Aktuell" : "Veraltet")}");
 
             var severity = !anyEnabled
                 ? CheckSeverity.Critical
@@ -277,7 +289,7 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
                 Category = Category,
                 Title = "Antivirus-Schutz",
                 Value = anyEnabled ? string.Join(", ", products.Where(p => p.Enabled).Select(p => p.Name)) : "Deaktiviert",
-                Details = string.Join(" | ", summary),
+                Details = string.Join("\n", summary),
                 Recommendation = severity >= CheckSeverity.Warning
                     ? "Virenschutz oder Signaturen in Windows-Sicherheit prüfen. Beachte: Strenge AV-Scanner können auch App-Dateien blockieren."
                     : string.Empty,
@@ -406,13 +418,48 @@ public sealed class EventLogSecurityModule : IDiagnosticModule
             Value = skewSeconds < 2
                 ? $"Synchron (Abweichung {skewSeconds:F1} Sek.)"
                 : $"Abweichung: {skewSeconds:F1} Sek.",
-            Details = $"Lokal: {DateTimeOffset.Now:dd.MM.yyyy HH:mm:ss} | Zeitzone: {tz.Id} | Referenz: {source}",
+            Details = $"Lokal: {DateTimeOffset.Now:dd.MM.yyyy HH:mm:ss} | Zeitzone: {tz.Id}\nReferenz: {source}",
             Recommendation = severity >= CheckSeverity.Warning
                 ? "Abweichende Systemzeit kann TLS-Zertifikate, OAuth/SSO-Logins und API-Tokens ungültig machen. Zeit synchronisieren."
                 : string.Empty,
             Severity = severity,
             JumpActionId = "date-time"
         };
+    }
+
+    /// <summary>
+    /// Deduplicates repeated event entries and formats each distinct error group on its own bullet line.
+    /// </summary>
+    public static string FormatGroupedEventHighlights(IEnumerable<EventHighlightEntry> events, int maxGroups = 6)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+
+        var groups = events
+            .GroupBy(e => (
+                Provider: e.Provider.Trim().ToUpperInvariant(),
+                e.EventId,
+                Message: e.Message.Trim().ToUpperInvariant()))
+            .Select(g =>
+            {
+                var latest = g.OrderByDescending(x => x.Timestamp).First();
+                return (
+                    Count: g.Count(),
+                    Latest: latest,
+                    AnyRelevant: g.Any(x => x.IsRelevant));
+            })
+            .OrderByDescending(x => x.AnyRelevant)
+            .ThenByDescending(x => x.Latest.Timestamp)
+            .Take(Math.Max(1, maxGroups))
+            .ToList();
+
+        if (groups.Count == 0)
+            return string.Empty;
+
+        var lines = groups.Select(g => g.Count > 1
+            ? $"• [{g.Count}× | zuletzt {g.Latest.Timestamp:dd.MM HH:mm}] {g.Latest.Provider} (#{g.Latest.EventId}): {g.Latest.Message}"
+            : $"• [{g.Latest.Timestamp:dd.MM HH:mm}] {g.Latest.Provider} (#{g.Latest.EventId}): {g.Latest.Message}");
+
+        return string.Join("\n", lines);
     }
 
     private static async Task<DateTimeOffset?> TryQueryNtpUtcAsync(CancellationToken cancellationToken)

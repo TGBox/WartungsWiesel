@@ -207,7 +207,7 @@ public sealed class SystemResourcesModule : IDiagnosticModule
             Category = Category,
             Title = "Echte System-Laufzeit (Uptime)",
             Value = uptimeText,
-            Details = $"Letzter echter Start: {bootTime:dd.MM.yyyy HH:mm} | {fastStartupHint}",
+            Details = $"Letzter echter Start: {bootTime:dd.MM.yyyy HH:mm}\n{fastStartupHint}",
             Recommendation = recommendation,
             Severity = severity
         };
@@ -333,7 +333,9 @@ public sealed class SystemResourcesModule : IDiagnosticModule
             Category = Category,
             Title = "Top-5-Prozesse nach RAM",
             Value = topRam.FirstOrDefault() ?? "Keine Daten",
-            Details = topRam.Count > 0 ? string.Join(" | ", topRam) : "Prozessliste konnte nicht ausgelesen werden.",
+            Details = topRam.Count > 0
+                ? string.Join("\n", topRam.Select((entry, i) => $"{i + 1}. {entry}"))
+                : "Prozessliste konnte nicht ausgelesen werden.",
             Severity = CheckSeverity.Info
         };
 
@@ -344,7 +346,7 @@ public sealed class SystemResourcesModule : IDiagnosticModule
             Title = "Top-5-Prozesse nach CPU (Momentaufnahme)",
             Value = topCpu.FirstOrDefault() ?? "Keine messbare Last",
             Details = topCpu.Count > 0
-                ? string.Join(" | ", topCpu)
+                ? string.Join("\n", topCpu.Select((entry, i) => $"{i + 1}. {entry}"))
                 : "Einige Systemprozesse erfordern Admin-Rechte für CPU-Zeiten.",
             Severity = CheckSeverity.Info
         };

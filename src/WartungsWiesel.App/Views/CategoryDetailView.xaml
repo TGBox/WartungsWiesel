@@ -52,7 +52,7 @@
                         <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="155" />
+                                    <ColumnDefinition Width="185" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>

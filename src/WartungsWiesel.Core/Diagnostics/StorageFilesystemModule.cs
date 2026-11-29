@@ -225,7 +225,7 @@ public sealed class StorageFilesystemModule : IDiagnosticModule
             Category = Category,
             Title = rule.DisplayName,
             Value = value,
-            Details = $"Pfad: {eval.ExpandedPath} | {eval.Details}",
+            Details = $"Pfad: {eval.ExpandedPath}\nStatus: {eval.Details}",
             Recommendation = severity >= CheckSeverity.Warning
                 ? "NTFS-Berechtigungen prüfen bzw. Arbeitsverzeichnisse außerhalb von OneDrive/Dropbox ablegen."
                 : string.Empty,
