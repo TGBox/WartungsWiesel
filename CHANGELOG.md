@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- 2026-11-29 (e518d84): fix(git): adjust gitflow to create artifacts correctly
+- 2026-11-29 (303be6d): fix(gitflow): fix issue with release flow
+- 2026-11-29 (2cb3e5d): Merge pull request #5 from TGBox/gitflow-fix
+- 2026-11-29 (e289349): fix(git): adjust gitflow to create artifacts correctly
 - 2026-11-29 (1b27fd5): Merge pull request #4 from TGBox/release-hook
 - 2026-11-29 (2db99c1): feat: add new release hook before push to bump semver and generate a tag and a build artifact
 - 2026-11-29 (2d5b331): Merge pull request #3 from TGBox/network-display-fix
