@@ -1,0 +1,875 @@
+#!/usr/bin/env bash
+set -e
+
+REMOTE="$1"
+URL="$2"
+
+# Git übergibt die zu pushenden Refs via Stdin:
+# <local ref> <local sha> <remote ref> <remote sha>
+PUSH_LINES=()
+while read -r LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA; do
+    LOCAL_REF="${LOCAL_REF%$'\r'}"
+    LOCAL_SHA="${LOCAL_SHA%$'\r'}"
+    REMOTE_REF="${REMOTE_REF%$'\r'}"
+    REMOTE_SHA="${REMOTE_SHA%$'\r'}"
+    if [ -z "$LOCAL_REF" ]; then
+        continue
+    fi
+    if [ "$REMOTE_REF" = "refs/heads/main" ] || [ "$REMOTE_REF" = "refs/heads/master" ]; then
+        echo "----------------------------------------------------------------" >&2
+        echo "FEHLER: Direkter Push auf '$REMOTE_REF' ist blockiert!" >&2
+        echo "Bitte verwenden Sie einen Feature-Branch und erstellen Sie einen Pull Request." >&2
+        echo "----------------------------------------------------------------" >&2
+        exit 1
+    fi
+    PUSH_LINES+=("$LOCAL_REF $LOCAL_SHA $REMOTE_REF $REMOTE_SHA")
+done
+
+# Ermittle zentral verfügbare Python-Binary für Hilfsskripte
+PYTHON_BIN="python3"
+if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+elif command -v py >/dev/null 2>&1 && py -c "import sys" >/dev/null 2>&1; then
+    PYTHON_BIN="py"
+fi
+
+# -----------------------------------------------------------------------------
+# Ermittlung der veränderten Dateien im Push-Bereich
+# -----------------------------------------------------------------------------
+CHANGED_FILES=""
+ALL_DELETIONS=1
+
+if [ ${#PUSH_LINES[@]} -gt 0 ]; then
+    for line in "${PUSH_LINES[@]}"; do
+        read -r L_REF L_SHA R_REF R_SHA <<< "$line"
+        L_REF="${L_REF%$'\r'}"
+        L_SHA="${L_SHA%$'\r'}"
+        R_REF="${R_REF%$'\r'}"
+        R_SHA="${R_SHA%$'\r'}"
+        if [ -z "$L_SHA" ] || [ "$L_SHA" = "0000000000000000000000000000000000000000" ] || [ "$L_SHA" = "000000" ]; then
+            continue
+        fi
+        ALL_DELETIONS=0
+
+        if [ "$R_SHA" = "0000000000000000000000000000000000000000" ] || [ "$R_SHA" = "000000" ]; then
+            # Neuer Branch: Ermittle gemeinsamen Vorfahren mit remote default branch oder lokalem main
+            BASE_REF=$(git merge-base "$L_SHA" "$REMOTE/main" 2>/dev/null || git merge-base "$L_SHA" origin/main 2>/dev/null || git merge-base "$L_SHA" main 2>/dev/null || git merge-base "$L_SHA" master 2>/dev/null || true)
+            if [ -n "$BASE_REF" ]; then
+                DIFF_FILES=$(git diff --name-only "$BASE_REF" "$L_SHA" 2>/dev/null || true)
+            else
+                DIFF_FILES=$(git diff-tree --no-commit-id --name-only -r "$L_SHA" 2>/dev/null || true)
+            fi
+        else
+            DIFF_FILES=$(git diff --name-only "$R_SHA" "$L_SHA" 2>/dev/null || true)
+        fi
+        CHANGED_FILES=$(printf "%s\n%s" "$CHANGED_FILES" "$DIFF_FILES")
+    done
+
+    if [ "$ALL_DELETIONS" = "1" ]; then
+        # Nur Branch-Löschungen, keine Prüfungen notwendig
+        exit 0
+    fi
+else
+    # Fallback (z.B. manuelle Hook-Ausführung ohne Stdin)
+    UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+    if [ -n "$UPSTREAM" ]; then
+        CHANGED_FILES=$(git diff --name-only "$UPSTREAM..HEAD" 2>/dev/null || true)
+    else
+        BASE_REF=$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || true)
+        if [ -n "$BASE_REF" ]; then
+            CHANGED_FILES=$(git diff --name-only "$BASE_REF..HEAD" 2>/dev/null || true)
+        else
+            CHANGED_FILES=$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)
+        fi
+    fi
+fi
+
+# Bereinigen und Duplikate entfernen
+CLEAN_CHANGED=$(echo "$CHANGED_FILES" | sed '/^[[:space:]]*$/d' | sort -u)
+
+# -----------------------------------------------------------------------------
+# 1. Markdown-Linter (hooks.markdownlint - Standard: true)
+# Validiert automatisch alle geänderten oder vorhandenen Markdown-Dateien (*.md).
+# -----------------------------------------------------------------------------
+HOOK_MARKDOWN_LINT=$(git config --bool hooks.markdownlint 2>/dev/null || echo "true")
+if [ "$GIT_PRE_PUSH_SKIP_LINTERS" = "1" ] || [ "$GIT_PRE_PUSH_SKIP_MARKDOWN_LINT" = "1" ]; then
+    HOOK_MARKDOWN_LINT="false"
+fi
+
+if [ "$HOOK_MARKDOWN_LINT" = "true" ]; then
+    MD_FILES=""
+    if [ -n "$CLEAN_CHANGED" ]; then
+        MD_FILES=$(echo "$CLEAN_CHANGED" | grep -Ei '\.md$' || true)
+    else
+        MD_FILES=$(git ls-files '*.md' 2>/dev/null || true)
+    fi
+
+    if [ -n "$MD_FILES" ]; then
+        MD_CMD=$(git config hooks.markdownlintcmd 2>/dev/null || echo "")
+        echo "----------------------------------------------------------------"
+        echo "Markdown-Linting aktiv (hooks.markdownlint):"
+        if [ -n "$MD_CMD" ]; then
+            echo "Führe benutzerdefinierten Markdown-Linter aus ($MD_CMD)..."
+            set +e
+            ( eval "$MD_CMD" )
+            MD_EXIT=$?
+            set -e
+            if [ $MD_EXIT -ne 0 ]; then
+                echo "FEHLER: Markdown-Linter ($MD_CMD) fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ Benutzerdefinierter Markdown-Linter erfolgreich abgeschlossen."
+        elif command -v markdownlint-cli2 >/dev/null 2>&1; then
+            echo "Führe markdownlint-cli2 aus..."
+            # shellcheck disable=SC2086
+            markdownlint-cli2 $MD_FILES || {
+                echo "FEHLER: markdownlint-cli2 fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+            echo "✔ Markdown-Linting erfolgreich abgeschlossen."
+        elif command -v markdownlint >/dev/null 2>&1; then
+            echo "Führe markdownlint aus..."
+            # shellcheck disable=SC2086
+            markdownlint $MD_FILES || {
+                echo "FEHLER: markdownlint fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+            echo "✔ Markdown-Linting erfolgreich abgeschlossen."
+        elif command -v pymarkdown >/dev/null 2>&1; then
+            echo "Führe pymarkdown scan aus..."
+            # shellcheck disable=SC2086
+            pymarkdown scan $MD_FILES || {
+                echo "FEHLER: pymarkdown fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+            echo "✔ Markdown-Linting erfolgreich abgeschlossen."
+        else
+            echo "Prüfe Markdown-Dateien auf Formatierung und Syntax..."
+            MD_ERRORS=0
+            for mf in $MD_FILES; do
+                if [ -f "$mf" ]; then
+                    if [ -n "$PYTHON_BIN" ]; then
+                        set +e
+                        MD_OUT=$("$PYTHON_BIN" - "$mf" << 'PYEOF' 2>&1
+import sys, re
+path = sys.argv[1]
+errors = []
+try:
+    with open(path, 'r', encoding='utf-8') as f:
+        lines = f.readlines()
+    in_code_block = False
+    fence_char = ''
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith('```') or stripped.startswith('~~~'):
+            curr_fence = stripped[:3]
+            if not in_code_block:
+                in_code_block = True
+                fence_char = curr_fence
+            elif curr_fence == fence_char:
+                in_code_block = False
+        elif not in_code_block:
+            # Check for malformed headers like '#Header' without space
+            if re.match(r'^#{1,6}[^#\s]', stripped):
+                errors.append(f"Zeile {idx}: Überschrift ohne Leerzeichen nach '#' ('{stripped[:20]}...').")
+            # Check for broken empty links like [text]() or [text](<>)
+            if re.search(r'\[([^\]]+)\]\(\s*\)', stripped) or re.search(r'\[([^\]]+)\]\(\s*<>\s*\)', stripped):
+                errors.append(f"Zeile {idx}: Leeres Link-Ziel '[text]()'.")
+    if in_code_block:
+        errors.append("Ungeschlossener Code-Block (fehlender abschließender Code-Fence ```).")
+except UnicodeDecodeError:
+    errors.append("Datei ist kein gültiges UTF-8.")
+except Exception as e:
+    errors.append(f"Lesefehler: {e}")
+
+if errors:
+    print(f"FEHLER in {path}:", file=sys.stderr)
+    for err in errors:
+        print(f"  - {err}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+)
+                        MD_STATUS=$?
+                        set -e
+                        if [ $MD_STATUS -ne 0 ]; then
+                            echo "$MD_OUT" >&2
+                            MD_ERRORS=$((MD_ERRORS + 1))
+                        fi
+                    fi
+                fi
+            done
+            if [ $MD_ERRORS -ne 0 ]; then
+                echo "FEHLER: $MD_ERRORS fehlerhafte Markdown-Datei(en) gefunden. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ Markdown-Linting erfolgreich abgeschlossen (alle Markdown-Dateien valide)."
+        fi
+        echo "----------------------------------------------------------------"
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 2. JSON-Linter (hooks.jsonlint - Standard: true)
+# Validiert automatisch alle geänderten oder vorhandenen JSON-Dateien (*.json).
+# -----------------------------------------------------------------------------
+HOOK_JSON_LINT=$(git config --bool hooks.jsonlint 2>/dev/null || echo "true")
+if [ "$GIT_PRE_PUSH_SKIP_LINTERS" = "1" ] || [ "$GIT_PRE_PUSH_SKIP_JSON_LINT" = "1" ]; then
+    HOOK_JSON_LINT="false"
+fi
+
+if [ "$HOOK_JSON_LINT" = "true" ]; then
+    JSON_FILES=""
+    if [ -n "$CLEAN_CHANGED" ]; then
+        JSON_FILES=$(echo "$CLEAN_CHANGED" | grep -Ei '\.json$' || true)
+    else
+        JSON_FILES=$(git ls-files '*.json' 2>/dev/null || true)
+    fi
+
+    if [ -n "$JSON_FILES" ]; then
+        JSON_CMD=$(git config hooks.jsonlintcmd 2>/dev/null || echo "")
+        echo "----------------------------------------------------------------"
+        echo "JSON-Linting aktiv (hooks.jsonlint):"
+        if [ -n "$JSON_CMD" ]; then
+            echo "Führe benutzerdefinierten JSON-Linter aus ($JSON_CMD)..."
+            set +e
+            ( eval "$JSON_CMD" )
+            JSON_EXIT=$?
+            set -e
+            if [ $JSON_EXIT -ne 0 ]; then
+                echo "FEHLER: JSON-Linter ($JSON_CMD) fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ Benutzerdefinierter JSON-Linter erfolgreich abgeschlossen."
+        else
+            echo "Prüfe JSON-Dateien auf syntaktische Gültigkeit..."
+            JSON_ERRORS=0
+            for jf in $JSON_FILES; do
+                if [ -f "$jf" ]; then
+                    if [ -n "$PYTHON_BIN" ]; then
+                        set +e
+                        JSON_OUT=$("$PYTHON_BIN" - "$jf" << 'PYEOF' 2>&1
+import sys, json
+path = sys.argv[1]
+try:
+    with open(path, 'r', encoding='utf-8') as f:
+        json.load(f)
+except json.JSONDecodeError as e:
+    print(f"FEHLER in {path} (Zeile {e.lineno}, Spalte {e.colno}): {e.msg}", file=sys.stderr)
+    sys.exit(1)
+except UnicodeDecodeError:
+    print(f"FEHLER in {path}: Datei ist kein gültiges UTF-8.", file=sys.stderr)
+    sys.exit(1)
+except Exception as e:
+    print(f"FEHLER in {path}: {e}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+)
+                        JSON_STATUS=$?
+                        set -e
+                        if [ $JSON_STATUS -ne 0 ]; then
+                            echo "$JSON_OUT" >&2
+                            JSON_ERRORS=$((JSON_ERRORS + 1))
+                        fi
+                    elif command -v jq >/dev/null 2>&1; then
+                        if ! jq . "$jf" >/dev/null 2>&1; then
+                            echo "FEHLER in $jf: Ungültige JSON-Syntax." >&2
+                            JSON_ERRORS=$((JSON_ERRORS + 1))
+                        fi
+                    fi
+                fi
+            done
+            if [ $JSON_ERRORS -ne 0 ]; then
+                echo "FEHLER: $JSON_ERRORS fehlerhafte JSON-Datei(en) gefunden. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ JSON-Linting erfolgreich abgeschlossen (alle JSON-Dateien valide)."
+        fi
+        echo "----------------------------------------------------------------"
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 3. Optionale Option: YAML-Linter (hooks.yamllint - Standard: false)
+# Validiert alle geänderten oder vorhandenen YAML-Dateien (*.yaml, *.yml).
+# -----------------------------------------------------------------------------
+HOOK_YAML_LINT=$(git config --bool hooks.yamllint 2>/dev/null || echo "false")
+if [ "$HOOK_YAML_LINT" = "true" ] && [ "$GIT_PRE_PUSH_SKIP_LINTERS" != "1" ]; then
+    YAML_FILES=""
+    if [ -n "$CLEAN_CHANGED" ]; then
+        YAML_FILES=$(echo "$CLEAN_CHANGED" | grep -Ei '\.(ya?ml)$' || true)
+    else
+        YAML_FILES=$(git ls-files '*.yaml' '*.yml' 2>/dev/null || true)
+    fi
+
+    if [ -n "$YAML_FILES" ]; then
+        YAML_CMD=$(git config hooks.yamllintcmd 2>/dev/null || echo "")
+        echo "----------------------------------------------------------------"
+        echo "YAML-Linting aktiv (hooks.yamllint):"
+        if [ -n "$YAML_CMD" ]; then
+            echo "Führe benutzerdefinierten YAML-Linter aus ($YAML_CMD)..."
+            set +e
+            ( eval "$YAML_CMD" )
+            YAML_EXIT=$?
+            set -e
+            if [ $YAML_EXIT -ne 0 ]; then
+                echo "FEHLER: YAML-Linter ($YAML_CMD) fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ Benutzerdefinierter YAML-Linter erfolgreich abgeschlossen."
+        elif command -v yamllint >/dev/null 2>&1; then
+            echo "Führe yamllint aus..."
+            # shellcheck disable=SC2086
+            yamllint $YAML_FILES || {
+                echo "FEHLER: yamllint fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+            echo "✔ YAML-Linting erfolgreich abgeschlossen."
+        elif [ -n "$PYTHON_BIN" ]; then
+            echo "Prüfe YAML-Dateien auf syntaktische Gültigkeit..."
+            YAML_ERRORS=0
+            for yf in $YAML_FILES; do
+                if [ -f "$yf" ]; then
+                    set +e
+                    YAML_OUT=$("$PYTHON_BIN" - "$yf" << 'PYEOF' 2>&1
+import sys
+path = sys.argv[1]
+try:
+    import yaml
+    with open(path, 'r', encoding='utf-8') as f:
+        yaml.safe_load(f)
+except ImportError:
+    pass
+except Exception as e:
+    print(f"FEHLER in {path}: {e}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+)
+                    YAML_STATUS=$?
+                    set -e
+                    if [ $YAML_STATUS -ne 0 ]; then
+                        echo "$YAML_OUT" >&2
+                        YAML_ERRORS=$((YAML_ERRORS + 1))
+                    fi
+                fi
+            done
+            if [ $YAML_ERRORS -ne 0 ]; then
+                echo "FEHLER: $YAML_ERRORS fehlerhafte YAML-Datei(en) gefunden. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ YAML-Linting erfolgreich abgeschlossen (alle YAML-Dateien valide)."
+        fi
+        echo "----------------------------------------------------------------"
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 4. Optionale Option: Code-Linter Gate (hooks.lintgate - Standard: false)
+# Führt einen Code-Linter vor dem Push aus (z.B. ruff, eslint, clippy).
+# -----------------------------------------------------------------------------
+HOOK_LINT_GATE=$(git config --bool hooks.lintgate 2>/dev/null || echo "false")
+if [ "$HOOK_LINT_GATE" = "true" ] && [ "$GIT_PRE_PUSH_SKIP_LINTERS" != "1" ]; then
+    LINT_CMD=$(git config hooks.lintcmd 2>/dev/null || echo "")
+    if [ -z "$LINT_CMD" ]; then
+        if [ -f "pyproject.toml" ] && command -v uv >/dev/null 2>&1; then
+            if uv run ruff --version >/dev/null 2>&1; then
+                LINT_CMD="uv run ruff check"
+            fi
+        elif [ -f "package.json" ] && command -v npm >/dev/null 2>&1 && npm run 2>/dev/null | grep -q "lint"; then
+            LINT_CMD="npm run lint"
+        elif [ -f "Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+            LINT_CMD="cargo clippy -- -D warnings"
+        fi
+    fi
+
+    if [ -n "$LINT_CMD" ]; then
+        echo "----------------------------------------------------------------"
+        echo "Code-Linter-Gate aktiv (hooks.lintgate): Führe Linter aus ($LINT_CMD)..."
+        set +e
+        ( eval "$LINT_CMD" )
+        LINT_EXIT=$?
+        set -e
+        if [ $LINT_EXIT -ne 0 ]; then
+            echo "FEHLER: Code-Linter vor dem Push fehlgeschlagen ($LINT_CMD). Push abgebrochen." >&2
+            exit 1
+        fi
+        echo "✔ Code-Linter erfolgreich abgeschlossen."
+        echo "----------------------------------------------------------------"
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 5. Smarte Testausführung (hooks.smarttests) & Test-Gate
+# Wenn aktiviert, wird geprüft, ob seit dem letzten Push Codedateien geändert wurden.
+# Wurden nur Konfigurations-, Doku- oder Asset-Dateien geändert, wird das Test-Gate übersprungen.
+# Wurde mindestens eine Codedatei verändert, werden alle Tests ausgeführt.
+# -----------------------------------------------------------------------------
+SKIP_TESTS=0
+if [ "$GIT_PRE_PUSH_SKIP_TESTS" = "1" ]; then
+    SKIP_TESTS=1
+fi
+
+SMART_TESTS=$(git config --bool hooks.smarttests 2>/dev/null || echo "false")
+if [ "$GIT_PRE_PUSH_SMART_TESTS" = "1" ] || [ "$GIT_PRE_PUSH_SMART_TESTS" = "true" ]; then
+    SMART_TESTS="true"
+elif [ "$GIT_PRE_PUSH_SMART_TESTS" = "0" ] || [ "$GIT_PRE_PUSH_SMART_TESTS" = "false" ]; then
+    SMART_TESTS="false"
+fi
+
+if [ "$SKIP_TESTS" = "0" ] && [ "$SMART_TESTS" = "true" ]; then
+    # Prüfe auf gängige Quellcode-Dateiendungen
+    CODE_CHANGES=$(echo "$CLEAN_CHANGED" | grep -Ei '\.(py|rs|ts|tsx|js|jsx|mjs|cjs|vue|svelte|cs|shader|asmdef|go|c|cpp|cc|cxx|h|hpp|sh|bash|ps1)$' || true)
+
+    if [ -z "$CODE_CHANGES" ]; then
+        echo "----------------------------------------------------------------"
+        echo "Smarte Testausführung aktiv (hooks.smarttests):"
+        echo "Keine Codedateien verändert (nur Konfiguration/Dokumentation)."
+        echo "Test-Gate wird übersprungen."
+        echo "----------------------------------------------------------------"
+        SKIP_TESTS=1
+    else
+        echo "Smarte Testausführung aktiv: Codedateien wurden verändert -> Führe vollständige Testsuite aus."
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# Test-Ausführung (Benutzerdefiniert via hooks.testcmd oder Auto-Erkennung):
+# -----------------------------------------------------------------------------
+if [ "$SKIP_TESTS" = "0" ]; then
+    TEST_CMD=$(git config hooks.testcmd 2>/dev/null || echo "")
+
+    if [ -n "$TEST_CMD" ]; then
+        echo "Führe benutzerdefinierten Test-Befehl vor dem Push aus ($TEST_CMD)..."
+        set +e
+        ( eval "$TEST_CMD" )
+        TEST_EXIT=$?
+        set -e
+        if [ $TEST_EXIT -ne 0 ]; then
+            echo "FEHLER: Test-Befehl ($TEST_CMD) vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+            exit 1
+        fi
+    elif [ -f "pyproject.toml" ] && command -v uv >/dev/null 2>&1 && [ -d "tests" ]; then
+        if uv run pytest --version >/dev/null 2>&1; then
+            echo "Führe pytest vor dem Push aus..."
+            uv run pytest -q || {
+                echo "FEHLER: pytest vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+        fi
+    elif [ -f "Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+        echo "Führe cargo test vor dem Push aus..."
+        cargo test -q || {
+            echo "FEHLER: cargo test vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+            exit 1
+        }
+    elif [ -f "package.json" ]; then
+        if command -v npm >/dev/null 2>&1 && npm run 2>/dev/null | grep -q "test"; then
+            echo "Führe npm test vor dem Push aus..."
+            npm test || {
+                echo "FEHLER: npm test vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+        elif command -v npx >/dev/null 2>&1 && [ -f "node_modules/.bin/vitest" ]; then
+            echo "Führe vitest vor dem Push aus..."
+            npx vitest run || {
+                echo "FEHLER: vitest vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+        fi
+    elif [ -f "ProjectSettings/ProjectVersion.txt" ]; then
+        if command -v Unity >/dev/null 2>&1; then
+            echo "Führe Unity Test Runner vor dem Push aus..."
+            Unity -batchmode -runTests -projectPath . -testPlatform PlayMode -testResults tests/results.xml || {
+                echo "FEHLER: Unity Tests vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+                exit 1
+            }
+        fi
+    elif ([ -f "*.sln" ] || compgen -G "*.sln" >/dev/null 2>&1 || compgen -G "*/*.csproj" >/dev/null 2>&1) && command -v dotnet >/dev/null 2>&1; then
+        echo "Führe dotnet test vor dem Push aus..."
+        dotnet test -v q || {
+            echo "FEHLER: dotnet test vor dem Push fehlgeschlagen. Push abgebrochen." >&2
+            exit 1
+        }
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 5b. Interaktiver SemVer-Bump & Tagging vor dem Push
+# -----------------------------------------------------------------------------
+SKIP_PRE_PUSH_BUMP=0
+if [ "${GIT_PRE_PUSH_SKIP_BUMP:-0}" = "1" ] || [ -n "${CI:-}" ] || [ "${ALL_DELETIONS:-0}" = "1" ]; then
+    SKIP_PRE_PUSH_BUMP=1
+fi
+
+TARGET_SHA=""
+HAS_NON_TAG_PUSH=0
+if [ ${#PUSH_LINES[@]} -gt 0 ]; then
+    for line in "${PUSH_LINES[@]}"; do
+        read -r L_REF L_SHA R_REF R_SHA <<< "$line"
+        L_REF="${L_REF%$'\r'}"
+        L_SHA="${L_SHA%$'\r'}"
+        R_REF="${R_REF%$'\r'}"
+        if [ -z "$L_SHA" ] || [ "$L_SHA" = "0000000000000000000000000000000000000000" ] || [ "$L_SHA" = "000000" ]; then
+            continue
+        fi
+        case "$R_REF" in
+            refs/tags/*)
+                ;;
+            *)
+                HAS_NON_TAG_PUSH=1
+                if [ -z "$TARGET_SHA" ]; then
+                    TARGET_SHA="$L_SHA"
+                fi
+                ;;
+        esac
+    done
+    if [ "$HAS_NON_TAG_PUSH" = "0" ]; then
+        SKIP_PRE_PUSH_BUMP=1
+    fi
+fi
+
+if [ -z "$TARGET_SHA" ]; then
+    TARGET_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+fi
+
+if [ "$SKIP_PRE_PUSH_BUMP" = "0" ] && [ -n "$TARGET_SHA" ]; then
+    LATEST_TAG=$(git tag -l 'v*.*.*' --sort=-v:refname 2>/dev/null | head -n 1 || true)
+    CURRENT_VERSION=""
+    if [ -n "$LATEST_TAG" ]; then
+        CURRENT_VERSION="${LATEST_TAG#v}"
+    elif [ -f "src/WartungsWiesel.App/WartungsWiesel.App.csproj" ]; then
+        CURRENT_VERSION=$(grep -Eo '<Version>[0-9]+\.[0-9]+\.[0-9]+</Version>' "src/WartungsWiesel.App/WartungsWiesel.App.csproj" 2>/dev/null | head -n 1 | sed -E 's/<\/?Version>//g' || true)
+    fi
+    [ -z "$CURRENT_VERSION" ] && CURRENT_VERSION="0.0.0"
+
+    NEXT_PATCH=""
+    NEXT_MINOR=""
+    NEXT_MAJOR=""
+    if [[ "$CURRENT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        V_MAJ="${BASH_REMATCH[1]}"
+        V_MIN="${BASH_REMATCH[2]}"
+        V_PAT="${BASH_REMATCH[3]}"
+        NEXT_PATCH="${V_MAJ}.${V_MIN}.$((V_PAT + 1))"
+        NEXT_MINOR="${V_MAJ}.$((V_MIN + 1)).0"
+        NEXT_MAJOR="$((V_MAJ + 1)).0.0"
+    fi
+
+    # Empfohlenen Bump anhand Conventional Commits seit dem letzten Tag ermitteln
+    DEFAULT_BUMP_CHOICE="s"
+    RECOMMENDED_LABEL="Überspringen"
+    if [ -n "$LATEST_TAG" ]; then
+        COMMIT_RANGE_MSGS=$(git log "${LATEST_TAG}..${TARGET_SHA}" --pretty=%B 2>/dev/null || true)
+        COMMIT_RANGE_SUBJECTS=$(git log "${LATEST_TAG}..${TARGET_SHA}" --pretty=%s 2>/dev/null || true)
+    else
+        COMMIT_RANGE_MSGS=$(git log -n 10 --pretty=%B "$TARGET_SHA" 2>/dev/null || true)
+        COMMIT_RANGE_SUBJECTS=$(git log -n 10 --pretty=%s "$TARGET_SHA" 2>/dev/null || true)
+    fi
+
+    if echo "$COMMIT_RANGE_MSGS" | grep -Eq 'BREAKING[ -]CHANGE' || echo "$COMMIT_RANGE_SUBJECTS" | grep -Eq '^[a-zA-Z0-9_-]+(\([^)]+\))?!:' || echo "$COMMIT_RANGE_SUBJECTS" | grep -Eq '^breaking(\([^)]+\))?:'; then
+        DEFAULT_BUMP_CHOICE="3"
+        RECOMMENDED_LABEL="Major"
+    elif echo "$COMMIT_RANGE_SUBJECTS" | grep -Eq '^feat(\([^)]+\))?:'; then
+        DEFAULT_BUMP_CHOICE="2"
+        RECOMMENDED_LABEL="Minor"
+    elif echo "$COMMIT_RANGE_SUBJECTS" | grep -Eq '^(fix|perf)(\([^)]+\))?:'; then
+        DEFAULT_BUMP_CHOICE="1"
+        RECOMMENDED_LABEL="Patch"
+    fi
+
+    BUMP_CHOICE=""
+    if [ -n "${GIT_PRE_PUSH_BUMP:-}" ]; then
+        case "${GIT_PRE_PUSH_BUMP,,}" in
+            patch|1) BUMP_CHOICE="1" ;;
+            minor|2) BUMP_CHOICE="2" ;;
+            major|3) BUMP_CHOICE="3" ;;
+            skip|s)  BUMP_CHOICE="s" ;;
+            *)
+                echo "FEHLER: Ungültiger Wert für GIT_PRE_PUSH_BUMP='$GIT_PRE_PUSH_BUMP' (erlaubt: patch, minor, major, skip)." >&2
+                exit 1
+                ;;
+        esac
+    elif [ -e /dev/tty ]; then
+        echo "----------------------------------------------------------------"
+        echo "SemVer-Release vor dem Push (aktuell: v$CURRENT_VERSION)"
+        echo "Empfohlener Bump laut Commits: $RECOMMENDED_LABEL ($DEFAULT_BUMP_CHOICE)"
+        if [ -n "$NEXT_PATCH" ]; then
+            echo "  1) Patch (v$CURRENT_VERSION -> v$NEXT_PATCH)"
+            echo "  2) Minor (v$CURRENT_VERSION -> v$NEXT_MINOR)"
+            echo "  3) Major (v$CURRENT_VERSION -> v$NEXT_MAJOR)"
+        else
+            echo "  1) Patch"
+            echo "  2) Minor"
+            echo "  3) Major"
+        fi
+        echo "  s) Überspringen (kein neues Tag / kein Release)"
+        echo "----------------------------------------------------------------"
+        read -r -p "SemVer Bump auswählen [1/2/3/s] (Standard: $DEFAULT_BUMP_CHOICE): " BUMP_CHOICE </dev/tty || BUMP_CHOICE="$DEFAULT_BUMP_CHOICE"
+        [ -z "$BUMP_CHOICE" ] && BUMP_CHOICE="$DEFAULT_BUMP_CHOICE"
+    else
+        echo "Hinweis: Kein interaktives Terminal (/dev/tty) verfügbar – SemVer-Bump übersprungen (Steuerung via GIT_PRE_PUSH_BUMP möglich)."
+        BUMP_CHOICE="s"
+    fi
+
+    NEW_VERSION=""
+    case "$BUMP_CHOICE" in
+        1) NEW_VERSION="$NEXT_PATCH" ;;
+        2) NEW_VERSION="$NEXT_MINOR" ;;
+        3) NEW_VERSION="$NEXT_MAJOR" ;;
+        s|S|skip)
+            echo "SemVer-Bump übersprungen – kein neues Release-Tag erstellt."
+            ;;
+        *)
+            echo "FEHLER: Ungültige Auswahl '$BUMP_CHOICE'. Push abgebrochen." >&2
+            exit 1
+            ;;
+    esac
+
+    if [ -n "$NEW_VERSION" ]; then
+        NEW_TAG="v$NEW_VERSION"
+        if git rev-parse -q --verify "refs/tags/$NEW_TAG" >/dev/null 2>&1; then
+            echo "FEHLER: Tag '$NEW_TAG' existiert bereits lokal! Push abgebrochen." >&2
+            exit 1
+        fi
+
+        echo "Erstelle Release-Tag '$NEW_TAG' auf Commit ${TARGET_SHA:0:7}..."
+        git tag -a "$NEW_TAG" -m "Release $NEW_TAG" "$TARGET_SHA"
+
+        if [ -n "$REMOTE" ]; then
+            echo "Pushe Release-Tag '$NEW_TAG' zu '$REMOTE'..."
+            if ! git push --no-verify "$REMOTE" "refs/tags/$NEW_TAG"; then
+                echo "FEHLER: Tag '$NEW_TAG' konnte nicht zu '$REMOTE' gepusht werden. Push abgebrochen." >&2
+                exit 1
+            fi
+            echo "✔ Tag '$NEW_TAG' gepusht – GitHub Actions baut nun WartungsWiesel.exe und veröffentlicht Release '$NEW_TAG'."
+        fi
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 6. Tag-Erneuerung beim Push (hooks.renewtagonpush)
+# -----------------------------------------------------------------------------
+RENEW_TAG=$(git config --bool hooks.renewtagonpush 2>/dev/null || echo "false")
+if [ "$RENEW_TAG" = "true" ]; then
+    CURRENT_VERSION=""
+
+    if [ -f "pyproject.toml" ] && [ -n "$PYTHON_BIN" ]; then
+        CURRENT_VERSION=$("$PYTHON_BIN" - << 'EOF'
+import re
+try:
+    with open('pyproject.toml', 'r', encoding='utf-8') as f:
+        m = re.search(r'version\s*=\s*["\'](\d+\.\d+\.\d+)["\']', f.read())
+        if m:
+            print(m.group(1))
+except Exception:
+    pass
+EOF
+)
+    elif [ -f "package.json" ] && [ -n "$PYTHON_BIN" ]; then
+        CURRENT_VERSION=$("$PYTHON_BIN" - << 'EOF'
+import json
+try:
+    with open('package.json', 'r', encoding='utf-8') as f:
+        print(json.load(f).get('version', ''))
+except Exception:
+    pass
+EOF
+)
+    elif [ -f "Cargo.toml" ] && [ -n "$PYTHON_BIN" ]; then
+        CURRENT_VERSION=$("$PYTHON_BIN" - << 'EOF'
+import re
+try:
+    with open('Cargo.toml', 'r', encoding='utf-8') as f:
+        content = f.read()
+        m = re.search(r'(?ms)^\[package\].*?^version\s*=\s*["\'](\d+\.\d+\.\d+)["\']', content)
+        if not m:
+            m = re.search(r'version\s*=\s*["\'](\d+\.\d+\.\d+)["\']', content)
+        if m:
+            print(m.group(1))
+except Exception:
+    pass
+EOF
+)
+    elif [ -f "ProjectSettings/ProjectSettings.asset" ] && [ -n "$PYTHON_BIN" ]; then
+        CURRENT_VERSION=$("$PYTHON_BIN" - << 'EOF'
+import re
+try:
+    with open('ProjectSettings/ProjectSettings.asset', 'r', encoding='utf-8') as f:
+        m = re.search(r'bundleVersion:\s*["\']?(\d+\.\d+\.\d+)["\']?', f.read())
+        if m:
+            print(m.group(1))
+except Exception:
+    pass
+EOF
+)
+    fi
+
+    if [ -z "$CURRENT_VERSION" ]; then
+        if [ -f "VERSION" ]; then
+            CURRENT_VERSION=$(head -n 1 VERSION 2>/dev/null | tr -d '[:space:]')
+        else
+            LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+            if [ -n "$LATEST_TAG" ]; then
+                CURRENT_VERSION=$(echo "$LATEST_TAG" | sed -e 's/^v//')
+            fi
+        fi
+    fi
+    CURRENT_VERSION=$(echo "$CURRENT_VERSION" | sed -e 's/^v//')
+
+    if [ -n "$CURRENT_VERSION" ]; then
+        TAG_NAME="v$CURRENT_VERSION"
+        TAG_SHA=$(git rev-list -n 1 "$TAG_NAME" 2>/dev/null || echo "")
+        HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+
+        if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+            echo "----------------------------------------------------------------"
+            echo "Tag-Erneuerung aktiv (hooks.renewtagonpush):"
+            echo "Setze Tag '$TAG_NAME' auf aktuellen HEAD ($HEAD_SHA)..."
+            git tag -a "$TAG_NAME" -m "Release $TAG_NAME" -f
+            echo "Tag '$TAG_NAME' erfolgreich auf HEAD aktualisiert."
+            echo "----------------------------------------------------------------"
+        fi
+
+        if [ "$(git config --bool push.followTags 2>/dev/null)" != "true" ]; then
+            git config push.followTags true
+        fi
+
+        if [ -n "$REMOTE" ] && [ "$REMOTE" != "" ]; then
+            git push "$REMOTE" "$TAG_NAME" --force >/dev/null 2>&1 || true
+        fi
+    fi
+fi
+
+# -----------------------------------------------------------------------------
+# 7. Automatischer Exe-Build vor dem Push (hooks.buildexe)
+# -----------------------------------------------------------------------------
+BUILD_EXE=$(git config --bool hooks.buildexe 2>/dev/null || echo "false")
+if [ "$BUILD_EXE" = "true" ]; then
+    BUILD_CMD=$(git config hooks.buildcmd 2>/dev/null || echo "")
+
+    if [ -z "$BUILD_CMD" ]; then
+        if compgen -G "*.spec" >/dev/null 2>&1; then
+            SPEC_FILE=$(compgen -G "*.spec" | head -n 1)
+            if command -v uv >/dev/null 2>&1; then
+                BUILD_CMD="uv run pyinstaller \"$SPEC_FILE\""
+            elif command -v pyinstaller >/dev/null 2>&1; then
+                BUILD_CMD="pyinstaller \"$SPEC_FILE\""
+            fi
+        elif [ -f "pyproject.toml" ] && ( [ -f "src/main.py" ] || [ -f "main.py" ] ); then
+            ENTRY="main.py"
+            [ -f "src/main.py" ] && ENTRY="src/main.py"
+            if command -v uv >/dev/null 2>&1; then
+                BUILD_CMD="uv run pyinstaller \"$ENTRY\" --onefile"
+            elif command -v pyinstaller >/dev/null 2>&1; then
+                BUILD_CMD="pyinstaller \"$ENTRY\" --onefile"
+            fi
+        elif [ -f "Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+            BUILD_CMD="cargo build --release"
+        elif ([ -f "*.sln" ] || compgen -G "*.sln" >/dev/null 2>&1 || compgen -G "*/*.csproj" >/dev/null 2>&1) && command -v dotnet >/dev/null 2>&1; then
+            BUILD_CMD="dotnet publish -c Release"
+        fi
+    fi
+
+    if [ -z "$BUILD_CMD" ]; then
+        echo "FEHLER: hooks.buildexe ist aktiv, aber es konnte kein Build-Befehl ermittelt werden." >&2
+        echo "Bitte 'git config hooks.buildcmd \"<befehl>\"' setzen." >&2
+        exit 1
+    fi
+
+    echo "----------------------------------------------------------------"
+    echo "Führe Exe-Build vor dem Push aus ($BUILD_CMD)..."
+    echo "----------------------------------------------------------------"
+    set +e
+    ( eval "$BUILD_CMD" )
+    BUILD_EXIT=$?
+    set -e
+    if [ $BUILD_EXIT -ne 0 ]; then
+        echo "FEHLER: Exe-Build vor dem Push fehlgeschlagen ($BUILD_CMD). Push abgebrochen." >&2
+        exit 1
+    fi
+    echo "✔ Exe-Build erfolgreich abgeschlossen."
+fi
+
+# -----------------------------------------------------------------------------
+# 8. Artefakt-Deployment ins externe Repository (hooks.deployartifact)
+# -----------------------------------------------------------------------------
+DEPLOY_ARTIFACT=$(git config --bool hooks.deployartifact 2>/dev/null || echo "false")
+if [ "$DEPLOY_ARTIFACT" = "true" ]; then
+    EXTERNAL_REPO=$(git config hooks.externalrepo 2>/dev/null || echo "")
+    if [ -z "$EXTERNAL_REPO" ]; then
+        echo "FEHLER: hooks.deployartifact ist aktiv, aber hooks.externalrepo ist nicht konfiguriert." >&2
+        echo "Bitte 'git config hooks.externalrepo \"<git-url-oder-pfad>\"' setzen." >&2
+        exit 1
+    fi
+
+    EXTERNAL_BRANCH=$(git config hooks.externalrepobranch 2>/dev/null || echo "main")
+    [ -z "$EXTERNAL_BRANCH" ] && EXTERNAL_BRANCH="main"
+
+    EXTERNAL_DIR=$(git config hooks.externalrepodir 2>/dev/null || echo "releases")
+    [ -z "$EXTERNAL_DIR" ] && EXTERNAL_DIR="releases"
+
+    ARTIFACT_PATTERN=$(git config hooks.artifactpattern 2>/dev/null || echo "dist/*.exe")
+    [ -z "$ARTIFACT_PATTERN" ] && ARTIFACT_PATTERN="dist/*.exe"
+
+    echo "----------------------------------------------------------------"
+    echo "Artefakt-Deployment aktiv (hooks.deployartifact):"
+    echo "Suche Artefakte nach Muster '$ARTIFACT_PATTERN'..."
+
+    MATCHING_FILES=()
+    for f in $ARTIFACT_PATTERN; do
+        if [ -f "$f" ]; then
+            MATCHING_FILES+=("$f")
+        fi
+    done
+
+    if [ ${#MATCHING_FILES[@]} -eq 0 ]; then
+        echo "FEHLER: Keine Artefakte gefunden, die dem Muster '$ARTIFACT_PATTERN' entsprechen!" >&2
+        echo "Push abgebrochen." >&2
+        exit 1
+    fi
+
+    SOURCE_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+    SOURCE_VERSION=$(git describe --tags --abbrev=0 2>/dev/null || echo "$SOURCE_COMMIT")
+
+    TMP_SYNC_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'artifact_sync')
+
+    echo "Synchronisiere externes Repository ($EXTERNAL_REPO, Branch: $EXTERNAL_BRANCH)..."
+    if git clone --depth 1 --branch "$EXTERNAL_BRANCH" "$EXTERNAL_REPO" "$TMP_SYNC_DIR" 2>/dev/null; then
+        echo "Bestehenden Branch '$EXTERNAL_BRANCH' ausgecheckt."
+    else
+        echo "Branch '$EXTERNAL_BRANCH' nicht vorhanden oder neues Repo, initialisiere..."
+        git clone "$EXTERNAL_REPO" "$TMP_SYNC_DIR" 2>/dev/null || {
+            mkdir -p "$TMP_SYNC_DIR"
+            git -C "$TMP_SYNC_DIR" init
+            git -C "$TMP_SYNC_DIR" remote add origin "$EXTERNAL_REPO"
+        }
+        git -C "$TMP_SYNC_DIR" checkout -B "$EXTERNAL_BRANCH"
+    fi
+
+    TARGET_FOLDER="$TMP_SYNC_DIR/$EXTERNAL_DIR"
+    mkdir -p "$TARGET_FOLDER"
+
+    for art in "${MATCHING_FILES[@]}"; do
+        cp -f "$art" "$TARGET_FOLDER/"
+        echo "Kopiert: $art -> $EXTERNAL_DIR/$(basename "$art")"
+    done
+
+    git -C "$TMP_SYNC_DIR" config user.name "$(git config user.name 2>/dev/null || echo 'Project Scaffolder')"
+    git -C "$TMP_SYNC_DIR" config user.email "$(git config user.email 2>/dev/null || echo 'scaffolder@localhost')"
+    git -C "$TMP_SYNC_DIR" add -A
+
+    if git -C "$TMP_SYNC_DIR" diff --cached --quiet; then
+        echo "Keine Änderungen am Artefakt im externen Repository (bereits aktuell)."
+    else
+        git -C "$TMP_SYNC_DIR" commit -m "Release $SOURCE_VERSION ($SOURCE_COMMIT)" --no-verify
+        echo "Pushe Artefakt ins externe Repository..."
+        git -C "$TMP_SYNC_DIR" push -u origin "$EXTERNAL_BRANCH" || {
+            rm -rf "$TMP_SYNC_DIR" 2>/dev/null || true
+            echo "FEHLER: Push ins externe Repository ($EXTERNAL_REPO) fehlgeschlagen!" >&2
+            exit 1
+        }
+        echo "✔ Artefakt erfolgreich im externen Repository aktualisiert."
+    fi
+    rm -rf "$TMP_SYNC_DIR" 2>/dev/null || true
+    echo "----------------------------------------------------------------"
+fi
